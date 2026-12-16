@@ -41,6 +41,7 @@ import (
 	v1core "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/cloud-provider-openstack/pkg/client"
+	tcloudelb "k8s.io/cloud-provider-openstack/pkg/kmd/tcloud/elb"
 	"k8s.io/cloud-provider-openstack/pkg/metrics"
 	"k8s.io/cloud-provider-openstack/pkg/util"
 	"k8s.io/cloud-provider-openstack/pkg/util/metadata"
@@ -154,6 +155,7 @@ type OpenStack struct {
 	provider              *gophercloud.ProviderClient
 	epOpts                *gophercloud.EndpointOpts
 	lbOpts                LoadBalancerOpts
+	kmdOpts               kmdTCloudOpts
 	routeOpts             RouterOpts
 	metadataOpts          metadata.Opts
 	networkingOpts        NetworkingOpts
@@ -169,6 +171,7 @@ type OpenStack struct {
 type Config struct {
 	Global            client.AuthOpts
 	LoadBalancer      LoadBalancerOpts
+	TCloudELB         tcloudelb.Config
 	LoadBalancerClass map[string]*LBClass
 	Route             RouterOpts
 	Metadata          metadata.Opts
@@ -299,6 +302,7 @@ func NewOpenStack(cfg Config) (*OpenStack, error) {
 			Availability: cfg.Global.EndpointType,
 		},
 		lbOpts:         cfg.LoadBalancer,
+		kmdOpts:        kmdTCloudOpts{elb: cfg.TCloudELB, auth: cfg.Global},
 		routeOpts:      cfg.Route,
 		metadataOpts:   cfg.Metadata,
 		networkingOpts: cfg.Networking,
@@ -339,6 +343,9 @@ func (os *OpenStack) HasClusterID() bool {
 // LoadBalancer initializes a LbaasV2 object
 func (os *OpenStack) LoadBalancer() (cloudprovider.LoadBalancer, bool) {
 	klog.V(4).Info("openstack.LoadBalancer() called")
+	if os.kmdOpts.elb.Enabled {
+		return os.tcloudLoadBalancer()
+	}
 	if !os.lbOpts.Enabled {
 		klog.V(4).Info("openstack.LoadBalancer() support for LoadBalancer controller is disabled")
 		return nil, false
