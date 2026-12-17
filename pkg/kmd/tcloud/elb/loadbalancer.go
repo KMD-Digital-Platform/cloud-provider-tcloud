@@ -90,11 +90,42 @@ func (l *LoadBalancer) refuse(svc *v1.Service, reason string, err error) error {
 
 // find returns the ELB of the Service: the named existing one, or the one by name. Foreign ELBs are refused.
 func (l *LoadBalancer) find(ctx context.Context, svc *v1.Service, exp policy.Exposure) (*LB, error) {
+	lb, err := l.lookup(ctx, svc, exp)
+	if err != nil {
+		return nil, err
+	}
+	if lb == nil && exp.ELBID != "" {
+		return nil, fmt.Errorf("load balancer %q named by %s not found", exp.ELBID, policy.AnnotationELBID)
+	}
+	if lb == nil {
+		return nil, nil
+	}
+	if err := policy.CheckOwnership(lb.Tags, l.cfg.ClusterID); err != nil {
+		return nil, l.refuse(svc, "ForeignLoadBalancer", fmt.Errorf("load balancer %s (%s): %w", lb.Name, lb.ID, err))
+	}
+	return lb, nil
+}
+
+// findOwned is find for the read and delete paths: an ELB that is missing or not ours is "does not exist for this Service", with no event.
+func (l *LoadBalancer) findOwned(ctx context.Context, svc *v1.Service) (*LB, error) {
+	exp, _ := policy.ParseExposure(svc.Annotations)
+	lb, err := l.lookup(ctx, svc, exp)
+	if err != nil || lb == nil {
+		return nil, err
+	}
+	if policy.CheckOwnership(lb.Tags, l.cfg.ClusterID) != nil {
+		klog.Infof("service %s/%s: load balancer %s is not owned by this cluster, treated as absent", svc.Namespace, svc.Name, lb.ID)
+		return nil, nil
+	}
+	return lb, nil
+}
+
+func (l *LoadBalancer) lookup(ctx context.Context, svc *v1.Service, exp policy.Exposure) (*LB, error) {
 	var lb *LB
 	if exp.ELBID != "" {
 		got, err := l.api.GetLoadBalancer(ctx, exp.ELBID)
 		if errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("load balancer %q named by %s not found", exp.ELBID, policy.AnnotationELBID)
+			return nil, nil
 		}
 		if err != nil {
 			return nil, err
@@ -113,21 +144,11 @@ func (l *LoadBalancer) find(ctx context.Context, svc *v1.Service, exp policy.Exp
 			}
 		}
 	}
-	if lb == nil {
-		return nil, nil
-	}
-	if err := policy.CheckOwnership(lb.Tags, l.cfg.ClusterID); err != nil {
-		return nil, l.refuse(svc, "ForeignLoadBalancer", fmt.Errorf("load balancer %s (%s): %w", lb.Name, lb.ID, err))
-	}
 	return lb, nil
 }
 
 func (l *LoadBalancer) GetLoadBalancer(ctx context.Context, _ string, svc *v1.Service) (*v1.LoadBalancerStatus, bool, error) {
-	exp, err := policy.ParseExposure(svc.Annotations)
-	if err != nil {
-		return nil, false, l.refuse(svc, "ExposureRefused", err)
-	}
-	lb, err := l.find(ctx, svc, exp)
+	lb, err := l.findOwned(ctx, svc)
 	if err != nil || lb == nil {
 		return nil, false, err
 	}
@@ -392,11 +413,8 @@ func (l *LoadBalancer) UpdateLoadBalancer(ctx context.Context, _ string, svc *v1
 // EnsureLoadBalancerDeleted removes what the Service owns. A foreign ELB is left untouched, and an ELB bound by ID is kept.
 func (l *LoadBalancer) EnsureLoadBalancerDeleted(ctx context.Context, _ string, svc *v1.Service) error {
 	exp, _ := policy.ParseExposure(svc.Annotations)
-	lb, err := l.find(ctx, svc, exp)
+	lb, err := l.findOwned(ctx, svc)
 	if err != nil {
-		if errors.Is(err, policy.ErrForeignELB) {
-			return nil
-		}
 		return err
 	}
 	if lb == nil {

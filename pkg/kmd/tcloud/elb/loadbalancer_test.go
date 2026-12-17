@@ -183,8 +183,8 @@ func TestForeignELBWithOurNameIsNeverTouched(t *testing.T) {
 	if f.mutations != before || len(f.lbs) != 1 {
 		t.Fatal("the foreign ELB was changed or deleted")
 	}
-	if len(rec.Events) != 3 {
-		t.Fatalf("want an event per refusal, got %d", len(rec.Events))
+	if len(rec.Events) != 2 {
+		t.Fatalf("want an event per ensure and update refusal, none for delete, got %d", len(rec.Events))
 	}
 }
 
@@ -371,6 +371,53 @@ func TestConfigRequiresClusterIdentity(t *testing.T) {
 	} {
 		if _, err := c.WithDefaults(); err == nil {
 			t.Fatalf("%+v must be rejected", c)
+		}
+	}
+}
+
+func TestGetAndDeleteTreatNotOursAsAbsent(t *testing.T) {
+	tests := []struct {
+		name string
+		tags map[string]string
+	}{
+		{"foreign-tagged ELB", map[string]string{policy.TagCluster: "c2"}},
+		{"untagged ELB", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.addForeignLB("lb-x", "x", tc.tags)
+			lb, rec := newLB(f)
+			s := svc(withAnn(policy.AnnotationELBID, "lb-x"))
+			st, exists, err := lb.GetLoadBalancer(ctx, cluster, s)
+			if err != nil || exists || st != nil {
+				t.Fatalf("GetLoadBalancer = %v, %v, %v; want nil, false, nil", st, exists, err)
+			}
+			if err := lb.EnsureLoadBalancerDeleted(ctx, cluster, s); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := f.lbs["lb-x"]; !ok || f.mutations != 0 {
+				t.Fatalf("the ELB was changed (mutations=%d)", f.mutations)
+			}
+			if len(rec.Events) != 0 {
+				t.Fatalf("delete path must not emit refusal events, got %d", len(rec.Events))
+			}
+			if _, err := lb.EnsureLoadBalancer(ctx, cluster, s, nodes); !errors.Is(err, policy.ErrForeignELB) {
+				t.Fatalf("ensure must still refuse, got %v", err)
+			}
+		})
+	}
+}
+
+func TestGetAndDeleteMissingNamedELBAndBadAnnotations(t *testing.T) {
+	f := newFake()
+	lb, _ := newLB(f)
+	for _, s := range []*v1.Service{svc(withAnn(policy.AnnotationELBID, "gone")), svc(map[string]string{policy.AnnotationELBID: "gone"})} {
+		if _, exists, err := lb.GetLoadBalancer(ctx, cluster, s); err != nil || exists {
+			t.Fatalf("Get = %v, %v", exists, err)
+		}
+		if err := lb.EnsureLoadBalancerDeleted(ctx, cluster, s); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
