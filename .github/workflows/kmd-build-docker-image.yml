@@ -40,6 +40,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute component-base compatible version
+        run: echo "BUILD_VERSION=v1.37.1-prototype.${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
       - name: Build and push openstack-cloud-controller-manager (amd64)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -52,6 +55,6 @@ jobs:
             golang:1.26.5=docker-image://mirror.gcr.io/library/golang:1.26.5
             alpine:3.23.2=docker-image://mirror.gcr.io/library/alpine:3.23.2
           build-args: |
-            VERSION=${{ github.ref_name }}
+            VERSION=${{ env.BUILD_VERSION }}
           push: true
           tags: ${{ env.IMAGE }}:${{ github.ref_name }}
