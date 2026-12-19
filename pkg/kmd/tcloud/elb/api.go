@@ -45,9 +45,18 @@ type Member struct {
 	Port        int
 }
 
+// MonitorOpts describes a pool health monitor. Port, URLPath, HTTPMethod and ExpectedCodes are set for HTTP monitors only.
 type MonitorOpts struct {
 	Name, Type                 string
 	Delay, Timeout, MaxRetries int
+	Port                       int
+	URLPath, HTTPMethod        string
+	ExpectedCodes              string
+}
+
+type Monitor struct {
+	ID string
+	MonitorOpts
 }
 
 // API is the subset of ELB v3 and EIP operations the controller needs.
@@ -71,7 +80,9 @@ type API interface {
 	CreateMember(ctx context.Context, lbID, poolID, name, address, subnetID string, port int) error
 	DeleteMember(ctx context.Context, lbID, poolID, id string) error
 
+	GetMonitor(ctx context.Context, id string) (*Monitor, error)
 	CreateMonitor(ctx context.Context, lbID, poolID string, opts MonitorOpts) error
+	UpdateMonitor(ctx context.Context, lbID, id string, opts MonitorOpts) error
 	DeleteMonitor(ctx context.Context, lbID, id string) error
 
 	BindEIP(ctx context.Context, eipID, vipPortID string) error

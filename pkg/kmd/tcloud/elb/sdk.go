@@ -291,10 +291,36 @@ func (s *SDK) DeleteMember(ctx context.Context, lbID, poolID, id string) error {
 	return s.mutateDelete(ctx, lbID, func() error { return members.Delete(s.elb, poolID, id) })
 }
 
+func (s *SDK) GetMonitor(_ context.Context, id string) (*Monitor, error) {
+	x, err := monitors.Get(s.elb, id)
+	if err != nil {
+		if notFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &Monitor{ID: x.ID, MonitorOpts: MonitorOpts{
+		Name: x.Name, Type: string(x.Type), Delay: x.Delay, Timeout: x.Timeout, MaxRetries: x.MaxRetries,
+		Port: x.MonitorPort, URLPath: x.URLPath, HTTPMethod: x.HTTPMethod, ExpectedCodes: x.ExpectedCodes,
+	}}, nil
+}
+
 func (s *SDK) CreateMonitor(ctx context.Context, lbID, poolID string, o MonitorOpts) error {
 	return s.mutate(ctx, lbID, func() error {
 		_, err := monitors.Create(s.elb, monitors.CreateOpts{
 			PoolID: poolID, Name: o.Name, Type: monitors.Type(o.Type), Delay: o.Delay, Timeout: o.Timeout, MaxRetries: o.MaxRetries,
+			MonitorPort: o.Port, URLPath: o.URLPath, HTTPMethod: o.HTTPMethod, ExpectedCodes: o.ExpectedCodes,
+		})
+		return err
+	})
+}
+
+// UpdateMonitor changes timings and the HTTP check of a monitor of the same type; a type change is a delete and create.
+func (s *SDK) UpdateMonitor(ctx context.Context, lbID, id string, o MonitorOpts) error {
+	return s.mutate(ctx, lbID, func() error {
+		_, err := monitors.Update(s.elb, id, monitors.UpdateOpts{
+			Delay: o.Delay, Timeout: o.Timeout, MaxRetries: o.MaxRetries,
+			MonitorPort: o.Port, URLPath: o.URLPath, HTTPMethod: o.HTTPMethod, ExpectedCodes: o.ExpectedCodes,
 		})
 		return err
 	})

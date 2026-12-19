@@ -4,6 +4,8 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	k8slabels "k8s.io/apimachinery/pkg/labels"
 )
 
 func TestIsPublic(t *testing.T) {
@@ -108,6 +110,44 @@ func TestCheckOwnership(t *testing.T) {
 			}
 			if err != nil && !errors.Is(err, ErrForeignELB) {
 				t.Fatalf("err %v does not wrap ErrForeignELB", err)
+			}
+		})
+	}
+}
+
+func TestParseNodeSelector(t *testing.T) {
+	nodeLabels := map[string]string{"pool": "system", "zone": "a"}
+	cases := []struct {
+		name    string
+		ann     map[string]string
+		matches bool
+		wantErr bool
+	}{
+		{"no annotation", nil, true, false},
+		{"blank", map[string]string{AnnotationNodeSelector: "  "}, true, false},
+		{"equality match", map[string]string{AnnotationNodeSelector: "pool=system"}, true, false},
+		{"equality mismatch", map[string]string{AnnotationNodeSelector: "pool=workers"}, false, false},
+		{"two terms all match", map[string]string{AnnotationNodeSelector: "pool=system, zone=a"}, true, false},
+		{"two terms one mismatches", map[string]string{AnnotationNodeSelector: "pool=system,zone=b"}, false, false},
+		{"key exists", map[string]string{AnnotationNodeSelector: "zone"}, true, false},
+		{"key absent", map[string]string{AnnotationNodeSelector: "rack"}, false, false},
+		{"malformed", map[string]string{AnnotationNodeSelector: "pool in ("}, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, err := ParseExposure(c.ann)
+			if c.wantErr {
+				if !errors.Is(err, ErrInvalid) {
+					t.Fatalf("err = %v, want ErrInvalid", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := e.NodeSelector == nil || e.NodeSelector.Matches(k8slabels.Set(nodeLabels))
+			if got != c.matches {
+				t.Fatalf("Matches = %v, want %v", got, c.matches)
 			}
 		})
 	}

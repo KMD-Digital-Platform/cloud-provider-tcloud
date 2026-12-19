@@ -27,7 +27,11 @@ type fakeAPI struct {
 	eips      map[string]*fakeEIP
 	released  []string
 	mutations int // counts every create/delete/bind/unbind call
-	createErr error
+
+	poolsCreated    int
+	monitorUpdates  int
+	monitorsDeleted int
+	createErr       error
 }
 
 func newFake() *fakeAPI {
@@ -143,6 +147,7 @@ func (f *fakeAPI) GetPool(_ context.Context, id string) (*Pool, error) {
 
 func (f *fakeAPI) CreatePool(_ context.Context, lbID, listenerID, _, _ string) (*Pool, error) {
 	f.mutations++
+	f.poolsCreated++
 	p := &fakePool{Pool: Pool{ID: f.id("pool")}, listenerID: listenerID}
 	f.pools[p.ID] = p
 	f.members[p.ID] = map[string]*Member{}
@@ -186,9 +191,33 @@ func (f *fakeAPI) CreateMonitor(_ context.Context, _, poolID string, o MonitorOp
 	return nil
 }
 
+func (f *fakeAPI) GetMonitor(_ context.Context, id string) (*Monitor, error) {
+	o, ok := f.monitors[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &Monitor{ID: id, MonitorOpts: o}, nil
+}
+
+func (f *fakeAPI) UpdateMonitor(_ context.Context, _, id string, o MonitorOpts) error {
+	f.mutations++
+	f.monitorUpdates++
+	if _, ok := f.monitors[id]; !ok {
+		return ErrNotFound
+	}
+	f.monitors[id] = o
+	return nil
+}
+
 func (f *fakeAPI) DeleteMonitor(_ context.Context, _, id string) error {
 	f.mutations++
+	f.monitorsDeleted++
 	delete(f.monitors, id)
+	for _, p := range f.pools {
+		if p.MonitorID == id {
+			p.MonitorID = ""
+		}
+	}
 	return nil
 }
 

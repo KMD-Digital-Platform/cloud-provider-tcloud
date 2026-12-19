@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 const (
@@ -16,6 +18,8 @@ const (
 	AnnotationELBID        = "loadbalancer.tcloud.kmd.dk/id"
 	AnnotationEIPIDs       = "loadbalancer.tcloud.kmd.dk/eip-ids"
 	AnnotationEIPBandwidth = "loadbalancer.tcloud.kmd.dk/eip-bandwidth"
+	// AnnotationNodeSelector is a label selector that limits the pool members to the nodes it matches.
+	AnnotationNodeSelector = "loadbalancer.tcloud.kmd.dk/node-selector"
 
 	// TagCluster marks an ELB as created by the controller of the cluster named in the value.
 	TagCluster = "kmd-cluster"
@@ -43,6 +47,8 @@ type Exposure struct {
 	NewEIPBandwidth int
 	// ELBID names an existing ELB to bind instead of creating one.
 	ELBID string
+	// NodeSelector limits the pool members; it is nil, meaning every node, when the annotation is absent or blank.
+	NodeSelector labels.Selector
 }
 
 // IsPublic reports whether the Service is declared public with a non-empty classification (ADR-0117 4 and 6).
@@ -56,6 +62,13 @@ func ParseExposure(annotations map[string]string) (Exposure, error) {
 	ids := strings.TrimSpace(annotations[AnnotationEIPIDs])
 	bw := strings.TrimSpace(annotations[AnnotationEIPBandwidth])
 	e.ELBID = strings.TrimSpace(annotations[AnnotationELBID])
+	if raw := strings.TrimSpace(annotations[AnnotationNodeSelector]); raw != "" {
+		sel, err := labels.Parse(raw)
+		if err != nil {
+			return Exposure{}, fmt.Errorf("%w: %s: %v", ErrInvalid, AnnotationNodeSelector, err)
+		}
+		e.NodeSelector = sel
+	}
 
 	requested := ids != "" || bw != "" || e.ELBID != ""
 	if requested && !e.Public {

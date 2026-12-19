@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/tools/record"
 	cloudprovider "k8s.io/cloud-provider"
 	"k8s.io/klog/v2"
@@ -168,6 +169,10 @@ func (l *LoadBalancer) EnsureLoadBalancer(ctx context.Context, _ string, svc *v1
 	if err != nil {
 		return nil, l.refuse(svc, "ExposureRefused", err)
 	}
+	nodes, err = selectNodes(svc, exp, nodes)
+	if err != nil {
+		return nil, err
+	}
 	lb, err := l.find(ctx, svc, exp)
 	if err != nil {
 		return nil, err
@@ -284,17 +289,8 @@ func (l *LoadBalancer) reconcileListeners(ctx context.Context, lb *LB, svc *v1.S
 		if err := l.reconcileMembers(ctx, lb, pool.ID, int(p.NodePort), nodes); err != nil {
 			return err
 		}
-		if pool.MonitorID == "" {
-			mtype := "TCP"
-			if p.Protocol == v1.ProtocolUDP {
-				mtype = "UDP_CONNECT"
-			}
-			if err := l.api.CreateMonitor(ctx, lb.ID, pool.ID, MonitorOpts{
-				Name: cut(fmt.Sprintf("%s%s_%d", prefix, p.Protocol, p.Port)), Type: mtype,
-				Delay: l.cfg.MonitorDelay, Timeout: l.cfg.MonitorTimeout, MaxRetries: l.cfg.MonitorMaxRetries,
-			}); err != nil {
-				return fmt.Errorf("create monitor for %s: %w", key, err)
-			}
+		if err := l.reconcileMonitor(ctx, lb.ID, pool, l.wantMonitor(svc, p, prefix)); err != nil {
+			return fmt.Errorf("monitor for %s: %w", key, err)
 		}
 	}
 	for _, x := range existing {
@@ -305,6 +301,73 @@ func (l *LoadBalancer) reconcileListeners(ctx context.Context, lb *LB, svc *v1.S
 		}
 	}
 	return nil
+}
+
+// wantMonitor is TCP on the node port (UDP connect for UDP); a Local TCP Service with a health check node port gets HTTP GET /healthz on it.
+func (l *LoadBalancer) wantMonitor(svc *v1.Service, p v1.ServicePort, prefix string) MonitorOpts {
+	m := MonitorOpts{
+		Name: cut(fmt.Sprintf("%s%s_%d", prefix, p.Protocol, p.Port)), Type: "TCP",
+		Delay: l.cfg.MonitorDelay, Timeout: l.cfg.MonitorTimeout, MaxRetries: l.cfg.MonitorMaxRetries,
+	}
+	switch {
+	case p.Protocol == v1.ProtocolUDP:
+		m.Type = "UDP_CONNECT"
+	case svc.Spec.ExternalTrafficPolicy == v1.ServiceExternalTrafficPolicyLocal && svc.Spec.HealthCheckNodePort > 0:
+		m.Type, m.Port = "HTTP", int(svc.Spec.HealthCheckNodePort)
+		m.URLPath, m.HTTPMethod, m.ExpectedCodes = "/healthz", "GET", "200"
+	}
+	return m
+}
+
+func sameMonitor(have, want MonitorOpts) bool {
+	if have.Delay != want.Delay || have.Timeout != want.Timeout || have.MaxRetries != want.MaxRetries {
+		return false
+	}
+	if want.Type != "HTTP" {
+		return true
+	}
+	return have.Port == want.Port && have.URLPath == want.URLPath && have.HTTPMethod == want.HTTPMethod && have.ExpectedCodes == want.ExpectedCodes
+}
+
+// reconcileMonitor creates the monitor, updates it in place, or replaces it when its type changes; the pool is never touched.
+func (l *LoadBalancer) reconcileMonitor(ctx context.Context, lbID string, pool *Pool, want MonitorOpts) error {
+	if pool.MonitorID == "" {
+		return l.api.CreateMonitor(ctx, lbID, pool.ID, want)
+	}
+	have, err := l.api.GetMonitor(ctx, pool.MonitorID)
+	if errors.Is(err, ErrNotFound) {
+		return l.api.CreateMonitor(ctx, lbID, pool.ID, want)
+	}
+	if err != nil {
+		return err
+	}
+	if have.Type != want.Type {
+		if err := l.api.DeleteMonitor(ctx, lbID, have.ID); err != nil {
+			return err
+		}
+		return l.api.CreateMonitor(ctx, lbID, pool.ID, want)
+	}
+	if sameMonitor(have.MonitorOpts, want) {
+		return nil
+	}
+	return l.api.UpdateMonitor(ctx, lbID, have.ID, want)
+}
+
+// selectNodes keeps the nodes the Service's node selector matches; matching none is an error.
+func selectNodes(svc *v1.Service, exp policy.Exposure, nodes []*v1.Node) ([]*v1.Node, error) {
+	if exp.NodeSelector == nil || exp.NodeSelector.Empty() {
+		return nodes, nil
+	}
+	out := make([]*v1.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if exp.NodeSelector.Matches(labels.Set(n.Labels)) {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no node matches %s=%q of service %s/%s", policy.AnnotationNodeSelector, exp.NodeSelector.String(), svc.Namespace, svc.Name)
+	}
+	return out, nil
 }
 
 func (l *LoadBalancer) ensurePool(ctx context.Context, lb *LB, lis Listener, svc *v1.Service, p v1.ServicePort) (*Pool, error) {
@@ -382,6 +445,10 @@ func (l *LoadBalancer) UpdateLoadBalancer(ctx context.Context, _ string, svc *v1
 	exp, err := policy.ParseExposure(svc.Annotations)
 	if err != nil {
 		return l.refuse(svc, "ExposureRefused", err)
+	}
+	nodes, err = selectNodes(svc, exp, nodes)
+	if err != nil {
+		return err
 	}
 	lb, err := l.find(ctx, svc, exp)
 	if err != nil {
